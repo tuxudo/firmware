@@ -1,6 +1,6 @@
 <div class="col-md-4">
     <div class="panel panel-default">
-        <div class="panel-heading">
+        <div class="panel-heading" data-container="body" title="Shows firmware iBridge outdated status across all clients. Displays a pie chart with the count of clients with outdated iBridge firmware.">
             <h3 class="panel-title"><i class="fa fa-frown-o"></i>
                 <span data-i18n="firmware.ibridge_outdated"></span>
                 <list-link data-url="/show/listing/firmware/firmware"></list-link>
@@ -30,11 +30,21 @@
             // Filter data
             data = data.filter(isnotzero);
 
+            // Sample active theme status colours (btn-danger / btn-success)
+            var $probe = $('<a class="btn btn-danger" style="display:none"></a>').appendTo('body');
+            var dangerColor = $probe.css('background-color') || '#d9534f';
+            $probe.attr('class', 'btn btn-success');
+            var successColor = $probe.css('background-color') || '#5cb85c';
+            $probe.remove();
+
             nv.addGraph(function() {
                 var chart = nv.models.pieChart()
                     .x(function(d) { return d.lable })
                     .y(function(d) { return d.count })
-                    .showLabels(false);
+                    .showLabels(false)
+                    .color(data.map(function(d) {
+                        return d.lable === 'Yes' ? dangerColor : successColor;
+                    }));
 
                 chart.title("" + d3.sum(data, function(d){
                     return d.count;

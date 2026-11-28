@@ -1,4 +1,15 @@
-<h2>Firmware  <a data-i18n="firmware.recheck" class="btn btn-default btn-xs" href="<?php echo url('module/firmware/recheck_firmware/' . $serial_number);?>"></a></h2>
+<div id="lister" style="font-size: large; float: right;">
+    <a href="/show/listing/firmware/firmware" title="List">
+        <i class="btn btn-default tab-btn fa fa-list-alt"></i>
+    </a>
+</div>
+<div id="report_btn" style="font-size: large; float: right;">
+    <a href="/show/report/firmware/firmware_report" title="Report">
+        <i class="btn btn-default tab-btn fa fa-bar-chart-o"></i>
+    </a>
+</div>
+
+<h2><i class="fa fa-screwdriver"></i> <span>Firmware</span>  <button type="button" id="firmware-recheck" data-i18n="firmware.recheck" class="btn btn-default btn-xs"></button></h2>
 
 <div id="firmware-msg" data-i18n="listing.loading" class="col-lg-12 text-center"></div>
 	<div id="firmware-view" class="row hide">
@@ -43,13 +54,37 @@
 <script>
 $(document).on('appReady', function(e, lang) {
 
-	$('#firmware-cnt').text("");
+	// Hide shell while loading; do not claim from-tab until a definitive result
+	// (so a transient fail can soft-? and let prefetch recover).
+	$('#firmware-cnt').empty().hide()
+		.removeClass('alert-success alert-warning alert-danger alert-info')
+		.removeAttr('data-mr-badge-pending data-mr-badge-from-tab');
+
+	$('#firmware-recheck').on('click', function(e) {
+		e.preventDefault();
+		var $btn = $(this);
+		if ($btn.prop('disabled')) {
+			return;
+		}
+		$btn.prop('disabled', true);
+		$.post(appUrl + '/module/firmware/recheck_firmware/' + serialNumber)
+			.done(function() {
+				window.location.reload();
+			})
+			.fail(function() {
+				$btn.prop('disabled', false);
+			});
+	});
 
 	// Get firmware data
 	$.getJSON( appUrl + '/module/firmware/get_data/' + serialNumber, function( data ) {
 		// Check if we have valid data
 		if(! data.machine_model){
 			$('#firmware-msg').text(i18n.t('no_data'));
+			$('#firmware-cnt').empty().hide()
+				.removeClass('alert-success alert-warning alert-danger alert-info')
+				.removeAttr('data-mr-badge-pending')
+				.attr('data-mr-badge-from-tab', '1');
 		} else {
 
 			// Hide
@@ -58,16 +93,34 @@ $(document).on('appReady', function(e, lang) {
 
 			// Add data
 			if (data.boot_rom_outdated == "1"){
-				$('#firmware-cnt').text("!").addClass('alert-danger');
-				$('#firmware-boot_rom_outdated').text(i18n.t('yes')).addClass('alert-danger');
+				$('#firmware-cnt').text("!")
+					.removeClass('alert-success alert-warning alert-danger alert-info')
+					.addClass('alert-danger')
+					.css('display', '')
+					.removeAttr('data-mr-badge-pending')
+					.attr('data-mr-badge-from-tab', '1');
+				$('#firmware-boot_rom_outdated').html(
+					'<span class="label label-danger">' + $('<div>').text(i18n.t('yes')).html() + '</span>'
+				);
 			} else {
-				$('#firmware-boot_rom_outdated').text(i18n.t('no'));
+				$('#firmware-boot_rom_outdated').html(
+					'<span class="label label-success">' + $('<div>').text(i18n.t('no')).html() + '</span>'
+				);
 			}
 			if (data.ibridge_outdated == "1"){
-				$('#firmware-cnt').text("!").addClass('alert-danger');
-				$('#firmware-ibridge_outdated').text(i18n.t('yes')).addClass('alert-danger');
+				$('#firmware-cnt').text("!")
+					.removeClass('alert-success alert-warning alert-danger alert-info')
+					.addClass('alert-danger')
+					.css('display', '')
+					.removeAttr('data-mr-badge-pending')
+					.attr('data-mr-badge-from-tab', '1');
+				$('#firmware-ibridge_outdated').html(
+					'<span class="label label-danger">' + $('<div>').text(i18n.t('yes')).html() + '</span>'
+				);
 			} else {
-				$('#firmware-ibridge_outdated').text(i18n.t('no'));
+				$('#firmware-ibridge_outdated').html(
+					'<span class="label label-success">' + $('<div>').text(i18n.t('no')).html() + '</span>'
+				);
 			}
 
 			$('#firmware-machine_model').text(data.machine_model);
@@ -93,6 +146,16 @@ $(document).on('appReady', function(e, lang) {
 				$('#firmware-ibridge_latest').text(data.ibridge_latest);
 			}
 		}
+	}).fail(function() {
+		// Fail ≠ healthy: show ? so transient errors don't wipe a good prefetch.
+		$('#firmware-msg').text(i18n.t('error.loading'));
+		$('#firmware-cnt')
+			.text('?')
+			.removeClass('alert-success alert-warning alert-danger alert-info')
+			.addClass('alert-warning')
+			.removeAttr('data-mr-badge-pending data-mr-badge-from-tab')
+			
+			.css('display', '');
 	});
 });
 

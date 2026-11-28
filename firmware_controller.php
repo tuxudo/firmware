@@ -24,6 +24,10 @@ class Firmware_controller extends Module_controller
 
     public function admin()
     {
+        if (! $this->authorized('global')) {
+            jsonError('You need to be admin', 403);
+        }
+
         $obj = new View();
         $obj->view('firmware_admin', [], $this->module_path.'/views/');
     }
@@ -98,6 +102,12 @@ class Firmware_controller extends Module_controller
      **/
     public function update_cached_firmware_data()
     {
+        require_post();
+        if (! $this->authorized('global')) {
+            jsonView(['error' => 'Not authorized'], 403);
+            return;
+        }
+
         $queryobj = new Firmware_model();
 
         // Get YAML from Eclectic Light Company (https://github.com/hoakleyelc/updates) GitHub repo
@@ -120,7 +130,7 @@ class Firmware_controller extends Module_controller
             // Get the rest of the firmware plists
             $macbook_pro_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/MacBookPro.plist', $options);
             $macbook_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/MacBook.plist', $options);
-            $macbook_air_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/MacBookAir.plist', $options);
+            $macbook_air_result = (string) $web_request->get('https://raw.githubusercontent.com/tuxudo/updates/main/MacBookAir.plist', $options);
             $mac_pro_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/MacPro.plist', $options);
             $mac_mini_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/Macmini.plist', $options);
             $imac_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/iMac.plist', $options);
@@ -153,7 +163,6 @@ class Firmware_controller extends Module_controller
                     }
                 } catch (Exception $e) {
                     // Error reading firmware plist from GitHub
-                    // print_r("Error reading firmware plist from GitHub");
                 }
             }
 
@@ -207,15 +216,41 @@ class Firmware_controller extends Module_controller
      **/
     public function pull_all_firmware_data($incoming_serial = '')
     {
-        // Check if we are returning a list of all serials or processing a serial
-        // Returns either a list of all serial numbers in MunkiReport OR
-        // a JSON of what serial number was just ran with the status of the run
+        if (! $this->authorized('global')) {
+            jsonView(['error' => 'Not authorized'], 403);
+            return;
+        }
 
-        // Remove non-serial number characters
-        $incoming_serial = preg_replace("/[^A-Za-z0-9_\-]/", '', $incoming_serial);
+        $incoming_serial = preg_replace('/[^A-Za-z0-9_\-]/', '', (string) $incoming_serial);
+
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $raw_serials = $_POST['serials'] ?? [];
+            if (is_string($raw_serials)) {
+                $decoded = json_decode($raw_serials, true);
+                $serials = is_array($decoded) ? $decoded : [];
+            } elseif (is_array($raw_serials)) {
+                $serials = $raw_serials;
+            } else {
+                $serials = [];
+            }
+            $serials = array_values(array_filter(array_map('strval', $serials)));
+            $serials = array_slice($serials, 0, 50);
+            if (!$serials) {
+                jsonView(['status' => 0, 'results' => [], 'error' => 'No serials']);
+                return;
+            }
+            set_time_limit(120);
+
+            $results = [];
+            foreach ($serials as $serial) {
+                $results[] = $this->process_one_firmware_serial($serial);
+            }
+            jsonView(['status' => 1, 'results' => $results]);
+            return;
+        }
 
         if ( $incoming_serial == ''){
-            // Get all the serial numbers in an object
+            // Read-only serial list for the admin pull-all UI
             $machine = new Firmware_model();
             $filter = get_machine_group_filter();
 
@@ -224,52 +259,71 @@ class Firmware_controller extends Module_controller
                         LEFT JOIN reportdata USING (serial_number)
                         $filter";
 
-            // Loop through each serial number for processing
             $out = array();
             foreach ($machine->query($sql) as $serialobj) {
                 $out[] = $serialobj->serial_number;
             }
 
-            // Send result
             jsonView($out);
-
-        } else {
-
-            // Get machine model data
-            $machine = new Firmware_model();
-            $sql = "SELECT machine.machine_model, machine.boot_rom_version
-                        FROM machine
-                        WHERE serial_number = '".$incoming_serial."'";
-
-            $data = [];
-            $data["machine_model"] = $machine->query($sql)[0]->machine_model;
-
-            $bootrom_data = $machine->query($sql)[0]->boot_rom_version;
-            if (! is_null($bootrom_data)){
-                $data["boot_rom_version"] = explode (" ", $machine->query($sql)[0]->boot_rom_version)[0];
-            }
-
-            // Get ibrige model data
-            $machine = new Firmware_model();
-            $sql = "SELECT ibridge.ibridge_version, ibridge.hardware_model
-                        FROM ibridge
-                        WHERE serial_number = '".$incoming_serial."'";
-
-            $data["serial_number"] = $incoming_serial;
-            $data["reprocess"] = true;
-
-            $ibridge_data = $machine->query($sql);
-            if (array_key_exists(0, $ibridge_data) && ! is_null($ibridge_data[0]->ibridge_version) && !strpos($ibridge_data[0]->ibridge_version, ',') === false ){
-                $data["ibridge_version"] = explode (",", $ibridge_data[0]->ibridge_version)[0];
-                $data["hardware_model"] = $ibridge_data[0]->hardware_model;
-            }
-
-            // Process the serial in the model
-            $firmware_process = new Firmware_model();
-
-            // Send result
-            jsonView($firmware_process->process($data));
+            return;
         }
+
+        require_post();
+        jsonView($this->process_one_firmware_serial($incoming_serial));
+    }
+
+    /**
+     * Rematch one serial against cached firmware YAML.
+     *
+     * @param string $serial
+     * @return array
+     */
+    private function process_one_firmware_serial($serial)
+    {
+        $serial = preg_replace('/[^A-Za-z0-9_\-]/', '', (string) $serial);
+        if ($serial === '') {
+            return ['serial' => '', 'process_status' => 'Skipping machine, does not exist'];
+        }
+
+        if (!authorized_for_serial($serial)) {
+            return ['serial' => $serial, 'process_status' => 'Not authorized'];
+        }
+
+        $machine = new Firmware_model();
+        $sql = "SELECT machine.machine_model, machine.boot_rom_version
+                    FROM machine
+                    WHERE serial_number = ?";
+        $query_result = $machine->query($sql, [$serial]);
+        if (empty($query_result) || empty($query_result[0]->machine_model)) {
+            return ['serial' => $serial, 'process_status' => 'Skipping machine, does not exist'];
+        }
+
+        $data = [];
+        $data['machine_model'] = $query_result[0]->machine_model;
+        $bootrom_data = $query_result[0]->boot_rom_version;
+        if (! is_null($bootrom_data)){
+            $data['boot_rom_version'] = explode(' ', $bootrom_data)[0];
+        }
+
+        $sql = "SELECT ibridge.ibridge_version, ibridge.hardware_model
+                    FROM ibridge
+                    WHERE serial_number = ?";
+        $data['serial_number'] = $serial;
+        $data['reprocess'] = true;
+
+        $ibridge_data = $machine->query($sql, [$serial]);
+        if (array_key_exists(0, $ibridge_data) && ! is_null($ibridge_data[0]->ibridge_version) && !strpos($ibridge_data[0]->ibridge_version, ',') === false ){
+            $data['ibridge_version'] = explode(',', $ibridge_data[0]->ibridge_version)[0];
+            $data['hardware_model'] = $ibridge_data[0]->hardware_model;
+        }
+
+        $firmware_process = new Firmware_model($serial);
+        $ok = $firmware_process->process($data, ['skip_cache_refresh' => true]);
+        if ($ok) {
+            return ['serial' => $serial, 'process_status' => 'Machine processed'];
+        }
+
+        return ['serial' => $serial, 'process_status' => 'Machine not matched'];
     }
 
     /**
@@ -298,38 +352,53 @@ class Firmware_controller extends Module_controller
      **/
     public function recheck_firmware($serial)
     {
-        // Remove non-serial number characters
-        $serial = preg_replace("/[^A-Za-z0-9_\-]/", '', $serial);
+        require_post();
+        // Sanitize input - fix regex pattern and validate
+        $serial = preg_replace("/[^A-Za-z0-9_\-]+/", '', $serial);
+        
+        if (empty($serial) || !authorized_for_serial($serial)) {
+            return [];
+        }
 
         // Process the serial in the model
         $machine = new Firmware_model();
         $sql = "SELECT machine.machine_model, machine.boot_rom_version
                     FROM machine
-                    WHERE serial_number = '".$serial."'";
+                    WHERE serial_number = ?";
 
         $data = [];
-        $data["machine_model"] = $machine->query($sql)[0]->machine_model;
-        $bootrom_data = $machine->query($sql)[0]->boot_rom_version;
-        if (! is_null($bootrom_data)){
-            $data["boot_rom_version"] = explode (" ", $machine->query($sql)[0]->boot_rom_version)[0];
+        $query_result = $machine->query($sql, [$serial]);
+        if (!empty($query_result)) {
+            $data["machine_model"] = $query_result[0]->machine_model;
+            $bootrom_data = $query_result[0]->boot_rom_version;
+            if (! is_null($bootrom_data)){
+                $data["boot_rom_version"] = explode (" ", $bootrom_data)[0];
+            }
         }
 
          // Get ibrige model data
         $machine = new Firmware_model();
         $sql = "SELECT ibridge.ibridge_version, ibridge.hardware_model
                     FROM ibridge
-                    WHERE serial_number = '".$serial."'";
+                    WHERE serial_number = ?";
 
         $data["serial_number"] = $serial;
         $data["reprocess"] = true;
 
-        $ibridge_data = $machine->query($sql);
+        $ibridge_data = $machine->query($sql, [$serial]);
         if (array_key_exists(0, $ibridge_data) && ! is_null($ibridge_data[0]->ibridge_version) && !strpos($ibridge_data[0]->ibridge_version, ',') === false ){
             $data["ibridge_version"] = explode (",", $ibridge_data[0]->ibridge_version)[0];
             $data["hardware_model"] = $ibridge_data[0]->hardware_model;
         }
 
         $machine->process($data);
+
+        $is_ajax = !empty($_SERVER['HTTP_X_REQUESTED_WITH'])
+            && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest';
+        if ($is_ajax) {
+            jsonView(['status' => 1]);
+            return;
+        }
 
         // Send people back to the client tab once serial is reprocessed
         redirect("clients/detail/$serial#tab_firmware_version-tab");

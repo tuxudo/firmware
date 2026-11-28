@@ -5,6 +5,8 @@ use munkireport\lib\Request;
 
 class Firmware_model extends \Model
 {
+    private static $decodedYaml = null;
+
     public function __construct($serial = '')
     {
         parent::__construct('id', 'firmware'); // Primary key, tablename
@@ -26,68 +28,52 @@ class Firmware_model extends \Model
         $this->serial_number = $serial;
     }
 
-    // ------------------------------------------------------------------------
-
     /**
-     * Process method, is called by the client
+     * Load and parse firmware YAML once per PHP request.
      *
-     * @return void
-     * @author tuxudo
-     **/
-    public function process($data)
+     * @param bool $skip_cache_refresh
+     * @return array
+     */
+    private function getDecodedFirmwareYaml($skip_cache_refresh = false)
     {
-        // Check if we have data
-        if ( ! $data){
-            throw new Exception("Error Processing Request: No property list found", 1);
+        if (is_array(self::$decodedYaml)) {
+            return self::$decodedYaml;
         }
 
-        // Check if we have cached firmware YAML
         $cached_data_time = munkireport\models\Cache::select('value')
                         ->where('module', 'firmware')
                         ->where('property', 'last_update')
                         ->value('value');
-
-        // Get the current time
         $current_time = time();
-        
-        // Check if we have a null result or a week has passed
-        if($cached_data_time == null || ($current_time > ($cached_data_time + 604800))){
 
-            // Get YAML from Eclectic Light Company (https://github.com/hoakleyelc/updates) GitHub repo
+        if (!$skip_cache_refresh && ($cached_data_time == null || ($current_time > ($cached_data_time + 604800)))) {
             $web_request = new Request();
             $options = ['http_errors' => false];
             $apple_silicon_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/applesilicon.plist', $options);
 
-            // Check if we got results before trying all the plists
             if (strpos($apple_silicon_result, '<key>MacModel</key>') === false ){
                 error_log("Unable to fetch new firmware data plist from firmware GitHub!! Using local version instead. ");
-                // print_r("Unable to fetch new firmware data plist from GitHub!! Using local version instead. ");
                 $yaml_result = file_get_contents(__DIR__ . '/firmware_data.yml');
                 $cache_source = 2;
             } else {
-                // print_r("Updating firmware data from GitHub. ");
                 $cache_source = 1;
 
-                // Get the rest of the firmware plists
                 $macbook_pro_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/MacBookPro.plist', $options);
                 $macbook_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/MacBook.plist', $options);
-                $macbook_air_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/MacBookAir.plist', $options);
+                $macbook_air_result = (string) $web_request->get('https://raw.githubusercontent.com/tuxudo/updates/main/MacBookAir.plist', $options);
                 $mac_pro_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/MacPro.plist', $options);
                 $mac_mini_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/Macmini.plist', $options);
                 $imac_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/iMac.plist', $options);
                 $imac_pro_result = (string) $web_request->get('https://raw.githubusercontent.com/hoakleyelc/updates/master/iMacPro.plist', $options);
 
-                // Merge plists into single yaml file
                 $yaml_result = array();
                 foreach ([$apple_silicon_result, $macbook_pro_result, $macbook_result, $macbook_air_result, $mac_pro_result, $mac_mini_result, $imac_result, $imac_pro_result] as $firmware_plist) {
 
                     try {
-                        // Turn the plists into objects
                         $parser = new CFPropertyList();
                         $parser->parse($firmware_plist, CFPropertyList::FORMAT_XML);
                         $plist = $parser->toArray();
 
-                        // Process each Mac in the firmware plists
                         foreach($plist as $mac_model){
                             $firmware_array = array();
 
@@ -104,16 +90,12 @@ class Firmware_model extends \Model
                         }
                     } catch (Exception $e) {
                         // Error reading firmware plist from GitHub
-                        // print_r("Error reading firmware plist from GitHub");
                     }
                 }
 
                 $yaml_result = Symfony\Component\Yaml\Yaml::dump($yaml_result);
             }
 
-            $yaml_data = (object) Symfony\Component\Yaml\Yaml::parse($yaml_result);
-
-            // Save new cache data to the cache table
             munkireport\models\Cache::updateOrCreate(
                 [
                     'module' => 'firmware',
@@ -142,17 +124,39 @@ class Firmware_model extends \Model
                 ]
             );
         } else {
-
-            // Retrieve cached YAML from database
             $yaml_result = munkireport\models\Cache::select('value')
                             ->where('module', 'firmware')
                             ->where('property', 'yaml')
                             ->value('value');
         }
 
-        // Decode YAML
+        if ($yaml_result === null || $yaml_result === '') {
+            self::$decodedYaml = [];
+            return self::$decodedYaml;
+        }
+
         $yaml_data = (object) Symfony\Component\Yaml\Yaml::parse($yaml_result);
         $yaml_data = json_decode(json_encode($yaml_data), TRUE);
+        self::$decodedYaml = is_array($yaml_data) ? $yaml_data : [];
+
+        return self::$decodedYaml;
+    }
+
+    /**
+     * Process method, is called by the client
+     *
+     * @return void
+     * @author tuxudo
+     **/
+    public function process($data, $options = [])
+    {
+        // Check if we have data
+        if ( ! $data){
+            throw new Exception("Error Processing Request: No property list found", 1);
+        }
+
+        $skip_cache_refresh = is_array($options) && !empty($options['skip_cache_refresh']);
+        $yaml_data = $this->getDecodedFirmwareYaml($skip_cache_refresh);
 
         // Check if we are processing a plist or not
         if(!is_array($data)){
@@ -183,8 +187,9 @@ class Firmware_model extends \Model
         }
 
         // Process machine_model for bootrom_latest and ibridge_latest
-        // but only if we don't have a mBoot firmware version
-        if (array_key_exists($this->rs['machine_model'], $yaml_data) && ! str_starts_with($this->rs['boot_rom_version'], 'mBoot')) {
+        // Skip per-model YAML when the reported ROM is an mBoot string (tip v1.11)
+        $boot_rom_version = is_string($this->rs['boot_rom_version']) ? $this->rs['boot_rom_version'] : '';
+        if (array_key_exists($this->rs['machine_model'], $yaml_data) && ! str_starts_with($boot_rom_version, 'mBoot')) {
 
             // Process bootrom_latest
             if (array_key_exists('boot_rom_latest', $yaml_data[$this->rs['machine_model']])) {
@@ -214,18 +219,15 @@ class Firmware_model extends \Model
                 }
             }
 
-        // Else check if we're an Apple Silion Mac and the machine model
-        // is not in the array, use the "mBoot1" key if we have an mBoot-1 version
-        } else if (preg_match('/^Mac[0-9]/', $this->rs['machine_model']) && array_key_exists("mBoot1", $yaml_data) && str_starts_with($this->rs['boot_rom_version'], 'mBoot-1')) {
+        // Apple Silicon with mBoot-1: compare against shared mBoot1 YAML key (tip v1.11)
+        } else if (preg_match('/^Mac[0-9]/', $this->rs['machine_model']) && array_key_exists("mBoot1", $yaml_data) && str_starts_with($boot_rom_version, 'mBoot-1')) {
 
-            // Remove the "mBoot-" from the bootrom version
-            $this->rs['boot_rom_version'] = str_replace("mBoot-","",$this->rs['boot_rom_version']);
+            // Strip prefix so version_compare works against numeric mBoot1.boot_rom_latest
+            $this->rs['boot_rom_version'] = str_replace("mBoot-", "", $boot_rom_version);
 
-            // Process bootrom_latest, after removing the "mBoot-"
             if (array_key_exists('boot_rom_latest', $yaml_data["mBoot1"])) {
                 $this->rs['boot_rom_latest'] = $yaml_data["mBoot1"]['boot_rom_latest'];
 
-                // Compare to make sure we're running the latest version
                 if(! is_null($this->rs['boot_rom_version']) && version_compare($this->rs['boot_rom_version'], $this->rs['boot_rom_latest'], '>=')) {
                     $this->rs['boot_rom_outdated'] = 0;
                 } else if (is_null($this->rs['boot_rom_version'])){
@@ -235,11 +237,9 @@ class Firmware_model extends \Model
                 }
             }
 
-            // Process ibridge_latest
             if (array_key_exists('ibridge_latest', $yaml_data["mBoot1"])) {
                 $this->rs['ibridge_latest'] = $yaml_data["mBoot1"]['ibridge_latest'];
 
-                // Compare to make sure we're running the latest version
                 if(! is_null($this->rs['ibridge_version']) && version_compare($this->rs['ibridge_version'], $this->rs['ibridge_latest'], '>=')) {
                     $this->rs['ibridge_outdated'] = 0;
                 } else if (is_null($this->rs['ibridge_version'])){

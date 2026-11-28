@@ -1,4 +1,4 @@
-i18n_title: firmware.listingtitle
+i18n_title: firmware.firmware
 not_null_column: firmware.machine_model
 js_link: module/firmware/js/firmware
 table:

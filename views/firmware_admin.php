@@ -4,12 +4,12 @@
     <div class="row"><span id="firmware_pull_all"></span></div>
     <div class="col-lg-5">
         <div id="GetAllFirmware-Progress" class="progress hide">
-            <div class="progress-bar progress-bar-success progress-bar-striped active" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" style="min-width: 2em; width: 0%;">
-                <span id="Progress-Bar-Percent"></span>
-            </div>
+            <div class="progress-bar progress-bar-success progress-bar-striped active" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" style="width: 0%;"></div>
+            <div class="progress-bar-label"><span id="Progress-Bar-Percent"></span></div>
         </div>
         <br id="Progress-Space" class="hide">
         <div id="Firmware-Status"></div>
+        <div id="Firmware-Match-Errors"></div>
     </div>
 </div>  <!-- /container -->
 
@@ -41,7 +41,7 @@ $(document).on('appReady', function(e, lang) {
     });
 
     // Generate pull all button and header
-    $('#firmware_pull_all').html('<h3 class="col-lg-6" >&nbsp;&nbsp;'+i18n.t('firmware.title_admin')+'&nbsp;&nbsp;<button id="GetAllFirmware" class="btn btn-default btn-xs">'+i18n.t("firmware.pull_in_all")+'</button>&nbsp;&nbsp;<button id="UpdateFirmware" class="btn btn-default btn-xs">'+i18n.t("firmware.update_cache_file")+'</button>&nbsp;<i id="GetAllFirmwareProgess" class="hide fa fa-cog fa-spin" aria-hidden="true"></i></h3>');
+    $('#firmware_pull_all').html('<h3 class="col-lg-6" >&nbsp;&nbsp;<i class="fa fa-screwdriver"></i> '+i18n.t('firmware.title_admin')+'&nbsp;&nbsp;<button id="GetAllFirmware" class="btn btn-default btn-xs">'+i18n.t("firmware.pull_in_all")+'</button>&nbsp;&nbsp;<button id="UpdateFirmware" class="btn btn-default btn-xs">'+i18n.t("firmware.update_cache_file")+'</button>&nbsp;<i id="GetAllFirmwareProgess" class="hide fa fa-cog fa-spin" aria-hidden="true"></i></h3>');
 
     // Update cache file function
     $('#UpdateFirmware').click(function (e) {
@@ -50,7 +50,7 @@ $(document).on('appReady', function(e, lang) {
         $('#GetAllFirmwareProgess').removeClass('hide');
         $('#UpdateFirmware').addClass('disabled');
 
-        $.getJSON(appUrl + '/module/firmware/update_cached_firmware_data', function (processdata) {
+        $.post(appUrl + '/module/firmware/update_cached_firmware_data', {}, function (processdata) {
             if(processdata['status'] == 1){
                 var date = new Date(processdata['timestamp'] * 1000);
                 $('#firm_time').html('<span title="'+moment(date).fromNow()+'">'+moment(date).format('llll')+'</span>')
@@ -68,92 +68,134 @@ $(document).on('appReady', function(e, lang) {
                 $('#UpdateFirmware').removeClass('disabled');
                 $('#GetAllFirmwareProgess').addClass('hide');
             }
-        });
+        }, 'json');
     });
 
     firmware_pull_all_running = 0;
 
     // Process all serials
     $('#GetAllFirmware').click(function (e) {
-        // Disable button and unhide progress bar
         $('#GetAllFirmware').html(i18n.t('firmware.processing')+'...');
         $('#Progress-Bar-Percent').text('0%');
         $('#GetAllFirmware-Progress').removeClass('hide');
         $('#Progress-Space').removeClass('hide');
         $('#GetAllFirmware').addClass('disabled');
         $('#UpdateFirmware').addClass('disabled');
+        $('#Firmware-Match-Errors').empty();
         firmware_pull_all_running = 1;
 
-        // Get JSON of all serial numbers
         $.getJSON(appUrl + '/module/firmware/pull_all_firmware_data', function (processdata) {
-
-            // Set count of serial numbers to be processed
-            var progressmax = (processdata.length);
-            var progessvalue = 0;;
-            $('.progress-bar').attr('aria-valuemax', progressmax);
-
-            var serial_index = 0;
-            var serial = processdata[0]
-
-            // Process the serial numbers
-            process_serial(serial,progessvalue,progressmax,processdata,serial_index)
+            if (!processdata || !processdata.length) {
+                finishFirmwarePullAll();
+                return;
+            }
+            process_firmware_chunks(processdata, 0, 0);
+        }).fail(function () {
+            finishFirmwarePullAll();
         });
     });
 });
 
-// Process each serial number one at a time
-function process_serial(serial,progessvalue,progressmax,processdata,serial_index){
+function finishFirmwarePullAll() {
+    $('#GetAllFirmware').html(i18n.t('firmware.pull_in_all'));
+    $('#GetAllFirmware').removeClass('disabled');
+    $('#UpdateFirmware').removeClass('disabled');
+    firmware_pull_all_running = 0;
+    $("#Progress-Space").fadeOut(1200, function() {
+        $('#Progress-Space').addClass('hide');
+        var progresselement = document.getElementById('Progress-Space');
+        if (progresselement) {
+            progresselement.style.display = null;
+            progresselement.style.opacity = null;
+        }
+    });
+    $("#GetAllFirmware-Progress").fadeOut(1200, function() {
+        $('#GetAllFirmware-Progress').addClass('hide');
+        var progresselement = document.getElementById('GetAllFirmware-Progress');
+        if (progresselement) {
+            progresselement.style.display = null;
+            progresselement.style.opacity = null;
+        }
+        $('.progress-bar').css('width', 0+'%').attr('aria-valuenow', 0);
+    });
+}
 
-        // Get JSON for each serial number
-        request = $.ajax({
-        url: appUrl + '/module/firmware/pull_all_firmware_data/'+processdata[serial_index],
-        type: "get",
-        success: function (obj, resultdata) {
+function appendFirmwareMatchError(status, serial) {
+    var line = document.createElement('div');
+    line.textContent = (status || 'Error') + ' -- ' + (serial || '');
+    $('#Firmware-Match-Errors').append(line);
+}
 
-            // Calculate progress bar's percent
-            var processpercent = Math.round((((progessvalue+1)/progressmax)*100));
-            progessvalue++
-            $('.progress-bar').css('width', (processpercent+'%')).attr('aria-valuenow', processpercent);
-            $('#Progress-Bar-Percent').text(progessvalue+"/"+progressmax);
+function updateFirmwarePullProgress(progressvalue, progressmax) {
+    var processpercent = progressmax ? Math.round((progressvalue / progressmax) * 100) : 100;
+    $('.progress-bar').css('width', (processpercent+'%')).attr('aria-valuenow', processpercent).attr('aria-valuemax', progressmax);
+    $('#Progress-Bar-Percent').text(progressvalue+"/"+progressmax);
+}
 
-            // Cleanup and reset when done processing serials
-            if ((progessvalue) == progressmax) {
-                // Make button clickable again and hide process bar elements
-                $('#GetAllFirmware').html(i18n.t('firmware.pull_in_all'));
-                $('#GetAllFirmware').removeClass('disabled');
-                $('#UpdateFirmware').removeClass('disabled');
-                firmware_pull_all_running = 0;
-                $("#Progress-Space").fadeOut(1200, function() {
-                    $('#Progress-Space').addClass('hide')
-                    var progresselement = document.getElementById('Progress-Space');
-                    progresselement.style.display = null;
-                    progresselement.style.opacity = null;
-                });
-                $("#GetAllFirmware-Progress").fadeOut( 1200, function() {
-                    $('#GetAllFirmware-Progress').addClass('hide')
-                    var progresselement = document.getElementById('GetAllFirmware-Progress');
-                    progresselement.style.display = null;
-                    progresselement.style.opacity = null;
-                    $('.progress-bar').css('width', 0+'%').attr('aria-valuenow', 0);
-                });
+function process_firmware_chunks(processdata, start, progressvalue) {
+    var chunkSize = 50;
+    var progressmax = processdata.length;
+    var chunk = processdata.slice(start, start + chunkSize);
 
-                return true;
+    if (!chunk.length) {
+        finishFirmwarePullAll();
+        return;
+    }
+
+    $.ajax({
+        url: appUrl + '/module/firmware/pull_all_firmware_data',
+        type: 'POST',
+        dataType: 'json',
+        data: { serials: JSON.stringify(chunk) },
+        timeout: 120000,
+        success: function (result) {
+            if (!result || !result.status || !result.results || !result.results.length) {
+                var msg = (result && result.error) ? result.error : 'Chunk failed';
+                for (var i = 0; i < chunk.length; i++) {
+                    appendFirmwareMatchError(msg, chunk[i]);
+                }
+                progressvalue += chunk.length;
+                updateFirmwarePullProgress(progressvalue, progressmax);
+                if (progressvalue >= progressmax) {
+                    finishFirmwarePullAll();
+                    return;
+                }
+                setTimeout(function() {
+                    process_firmware_chunks(processdata, start + chunkSize, progressvalue);
+                }, 0);
+                return;
             }
-
-            // Go to the next serial
-            serial_index++
-
-            // Get next serial
-            serial = processdata[serial_index];
-
-            // Run function again with new serial
-            process_serial(serial,progessvalue,progressmax,processdata,serial_index)
+            var items = result.results;
+            for (var i = 0; i < items.length; i++) {
+                var status = items[i].process_status || '';
+                if (status !== 'Machine processed') {
+                    appendFirmwareMatchError(status, items[i].serial);
+                }
+            }
+            progressvalue += chunk.length;
+            updateFirmwarePullProgress(progressvalue, progressmax);
+            if (progressvalue >= progressmax) {
+                finishFirmwarePullAll();
+                return;
+            }
+            setTimeout(function() {
+                process_firmware_chunks(processdata, start + chunkSize, progressvalue);
+            }, 0);
         },
-        statusCode: {
-            500: function() {
-                firmware_pull_all_running = 0;
-                alert("An internal server occurred. Please refresh the page and try again.");
+        error: function(xhr, textStatus, errorThrown) {
+            var msg = textStatus === 'timeout' ? 'Request timeout' : (errorThrown || textStatus);
+            for (var i = 0; i < chunk.length; i++) {
+                appendFirmwareMatchError(msg, chunk[i]);
             }
+            progressvalue += chunk.length;
+            updateFirmwarePullProgress(progressvalue, progressmax);
+            if (progressvalue >= progressmax) {
+                finishFirmwarePullAll();
+                return;
+            }
+            setTimeout(function() {
+                process_firmware_chunks(processdata, start + chunkSize, progressvalue);
+            }, 0);
         }
     });
 }

@@ -15,10 +15,7 @@ def get_system_info():
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     (output, unused_error) = proc.communicate()
     try:
-        try:
-            plist = plistlib.readPlistFromString(output)
-        except AttributeError as e:
-            plist = plistlib.loads(output)
+        plist = plistlib.loads(output)
         # system_profiler xml is an array
         sp_dict = plist[0]
         items = sp_dict['_items'][0]
@@ -80,8 +77,8 @@ def main():
     system_info = get_system_info()
 
     # Check OS version and skip if too old
-    # Needs at least macOS High Sierra (Darwin 17)   
-    if getOsVersion() > 16:
+    # Needs at least macOS Sierra (Darwin 16)   
+    if getOsVersion() > 15:
         result = merge_two_dicts(flatten_info(system_info), get_remotectl_data())
     else:
         result = flatten_info(system_info)
@@ -106,11 +103,9 @@ def main():
         result["timestamp"] = str(int(time.time()))
 
     # Write firmware results to cache
-    try:
-        plistlib.writePlist(result, output_plist)
-    except:
-        with open(output_plist, 'wb') as fp:
-            plistlib.dump(result, fp, fmt=plistlib.FMT_XML)
+
+    with open(output_plist, 'wb') as fp:
+        plistlib.dump(result, fp, fmt=plistlib.FMT_XML)
 
 if __name__ == "__main__":
     main()
